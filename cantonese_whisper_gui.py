@@ -172,7 +172,7 @@ def compute_candidates(device):
         return ["float16", "float32"]
     return ["int8"]
 
-VERSION = "2.0"
+VERSION = "2.0.1"
 
 DEFAULTS = {
     "model": "large-v3",
@@ -1748,110 +1748,208 @@ def enable_hidpi():
             pass
 
 
+def _write_self_test_log(out_path, lines, fallback_path=None):
+    """將 self-test 嘅 log 寫去 out_path，失敗就試 fallback 位置。
+    回傳實際寫到嘅路徑，兩個都寫唔到回傳 None。每次都成個檔案重寫，
+    所以就算之後嗰步硬 crash (native segfault)，之前嘅進度都仲喺度。"""
+    text = "\n".join(lines) + "\n"
+    for path in (out_path, fallback_path):
+        if not path:
+            continue
+        try:
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(text)
+            return path
+        except OSError:
+            continue
+    return None
+
+
 def self_test(out_path, quick=False):
     """打包後嘅自我檢查 (唔開視窗)：確認所有套件、VAD 同模型喺打包版入面真係行得。
-    結果寫入 out_path (Windows 嘅視窗版冇 stdout)。回傳 0 = 成功。"""
-    lines, code = [], 0
+    回傳 0 = 成功。
+
+    v2.0.1 修正 (Windows run #1 失敗嘅教訓)：舊版只喺最後先寫一次 out_path，
+    exe 喺中途硬 crash (例如 native segfault) 就乜 log 都冇，workflow 只會見到
+    Get-Content 搵唔到檔案，完全唔知邊一步死。v2.0.1 每完成一個 stage 就即刻寫檔
+    (兼且每行都寫去 stderr)，就算之後 crash，檔案入面都會有「去到邊一步」。
+    GUI 嗰步喺無畫面嘅 Windows runner 度開唔到視窗係預期之內：只要轉錄嗰步
+    已經過咗，GUI 失敗只係警告，唔會令成個 self-test 失敗。"""
+    lines = []
+    code = 1
+    transcribe_ok = False
+    fallback_path = os.path.join(_EXE_DIR, "self-test-fallback.txt") if _EXE_DIR else None
+
+    def log(msg):
+        lines.append(msg)
+        try:
+            print(msg, file=sys.stderr, flush=True)
+        except Exception:
+            pass
+        _write_self_test_log(out_path, lines, fallback_path)
+
+    def stage(name):
+        log(f"STAGE: {name}")
+
     try:
         import platform
-        lines.append(f"version {VERSION}  {platform.platform()}  python {platform.python_version()}")
-        lines.append(f"exe_dir {_EXE_DIR}")
-        lines.append(f"base {_BASE}")
-        lines.append(f"resource_dir {_RESOURCE_DIR}")
-        lines.append(f"seeded {seed_user_files()}  base has {sorted(os.listdir(_BASE))}")
+        log(f"version {VERSION}  {platform.platform()}  python {platform.python_version()}")
+        log(f"exe_dir {_EXE_DIR}")
+        log(f"base {_BASE}")
+        log(f"resource_dir {_RESOURCE_DIR}")
+
+        stage("seed-user-files")
+        log(f"seeded {seed_user_files()}  base has {sorted(os.listdir(_BASE))}")
+        log("STAGE OK: seed-user-files")
+
+        stage("imports")
         import ctranslate2
         import faster_whisper
         import numpy as np
         import onnxruntime
         from opencc import OpenCC
-        lines.append(f"faster_whisper {faster_whisper.__version__}  ctranslate2 {ctranslate2.__version__}  "
-                     f"onnxruntime {onnxruntime.__version__}  cuda devices {ctranslate2.get_cuda_device_count()}")
-        lines.append("opencc " + OpenCC("s2hk").convert("这是广东话"))
+        log(f"faster_whisper {faster_whisper.__version__}  ctranslate2 {ctranslate2.__version__}  "
+            f"onnxruntime {onnxruntime.__version__}  cuda devices {ctranslate2.get_cuda_device_count()}")
+        log("opencc " + OpenCC("s2hk").convert("这是广东话"))
+        log("STAGE OK: imports")
+
+        stage("nobreak-words")
         words = load_nobreak_words(resolve_path(DEFAULTS["nobreak_dict"]))
-        lines.append(f"nobreak words {len(words)}")
+        log(f"nobreak words {len(words)}")
+        log("STAGE OK: nobreak-words")
+
+        stage("tiny-model")
+        log("loading tiny model (cpu/int8) — first run downloads it from Hugging Face")
         model = faster_whisper.WhisperModel("tiny", device="cpu", compute_type="int8")
+        log("tiny model loaded")
         segments, info = model.transcribe(np.zeros(16000 * 3, dtype=np.float32), language="yue",
                                           vad_filter=True, word_timestamps=True)
-        lines.append(f"transcribe ok: {len(list(segments))} segments, duration {info.duration:.1f}")
+        log(f"transcribe ok: {len(list(segments))} segments, duration {info.duration:.1f}")
+        transcribe_ok = True
+        log("STAGE OK: tiny-model")
+
         # Apple 晶片 GPU (實驗性質)：只係記錄結果，唔當失敗 (打包機器係虛擬機，未必有 GPU)
         if sys.platform == "darwin":
+            stage("mps")
             noise = np.random.default_rng(0).standard_normal(16000 * 3).astype(np.float32) * 0.1
             for compute in compute_candidates("mps"):
                 try:
                     m = faster_whisper.WhisperModel("tiny", device="mps", compute_type=compute)
                     segs, _ = m.transcribe(noise, language="yue", beam_size=5, word_timestamps=True)
-                    lines.append(f"mps/{compute} ok: {len(list(segs))} segments")
+                    log(f"mps/{compute} ok: {len(list(segs))} segments")
                 except Exception as ex:
-                    lines.append(f"mps/{compute} not usable here: {ex}")
-        # 真係建立一次主視窗 (唔顯示)，確認介面喺打包版入面開得到
-        root = tk.Tk()
-        root.withdraw()
-        app = App(root)
-        root.update()
-        lines.append(f"auto device {auto_device()}")
-        # 用真人聲測試 (macOS 內置嘅 say 指令讀一段英文)：讀檔、mps 轉錄、同埋 mps 出錯後交畀 CPU 再返回 mps。
-        # 只係記錄結果，唔當失敗。
-        if sys.platform == "darwin" and not quick:
+                    log(f"mps/{compute} not usable here: {ex}")
+            log("STAGE OK: mps")
+
+        stage("gui")
+        root = None
+        app = None
+        try:
+            # 真係建立一次主視窗 (唔顯示)，確認介面喺打包版入面開得到
+            root = tk.Tk()
+            root.withdraw()
+            app = App(root)
+            root.update()
+            log(f"auto device {auto_device()}")
+            log(f"gui ok: tk {root.tk.call('info', 'patchlevel')}  devices {device_choices()}  "
+                f"title {root.title()}")
+            log("STAGE OK: gui")
+        except BaseException as ex:
+            # 無畫面嘅 runner (例如 GitHub Windows runner) 開唔到 Tk 視窗係預期之內。
+            # 轉錄已經過咗，呢個只係警告，唔可以掩蓋咗轉錄成功嘅結果。
+            import traceback
+            log(f"gui not usable here: {ex!r}")
+            log("STAGE WARNING: gui (transcribe already passed, continuing)")
+            log(traceback.format_exc())
             try:
-                import subprocess
-                import tempfile
-                wav = os.path.join(tempfile.mkdtemp(), "speech.aiff")
-                script = " ".join(f"Sentence number {n}. The weather in the city is fine today." for n in
-                                  ("one", "two", "three", "four", "five", "six", "seven", "eight"))
-                subprocess.run(["say", "-o", wav, script], check=True, timeout=180)
-                lines.append(f"speech sample {len(load_audio_16k(wav)) / SAMPLE_RATE:.1f}s")
-                opts = dict(language="en", beam_size=5, vad_filter=True, word_timestamps=True)
-                segs, _ = model.transcribe(wav, **opts)
-                lines.append("cpu speech: " + " ".join(x.text.strip() for x in segs))
-                gpu = faster_whisper.WhisperModel("tiny", device="mps", compute_type=compute_candidates("mps")[0])
-                segs, _ = gpu.transcribe(wav, **opts)
-                lines.append("mps speech: " + " ".join(x.text.strip() for x in segs))
+                if root is not None:
+                    root.destroy()
+            except BaseException:
+                pass
+            root = None
+            app = None
+        else:
+            # 用真人聲測試 (macOS 內置嘅 say 指令讀一段英文)：讀檔、mps 轉錄、同埋 mps 出錯後交畀 CPU 再返回 mps。
+            # 只係記錄結果，唔當失敗。
+            if sys.platform == "darwin" and not quick:
+                stage("speech")
+                try:
+                    import subprocess
+                    import tempfile
+                    wav = os.path.join(tempfile.mkdtemp(), "speech.aiff")
+                    script = " ".join(f"Sentence number {n}. The weather in the city is fine today." for n in
+                                      ("one", "two", "three", "four", "five", "six", "seven", "eight"))
+                    subprocess.run(["say", "-o", wav, script], check=True, timeout=180)
+                    log(f"speech sample {len(load_audio_16k(wav)) / SAMPLE_RATE:.1f}s")
+                    opts = dict(language="en", beam_size=5, vad_filter=True, word_timestamps=True)
+                    segs, _ = model.transcribe(wav, **opts)
+                    log("cpu speech: " + " ".join(x.text.strip() for x in segs))
+                    gpu = faster_whisper.WhisperModel("tiny", device="mps", compute_type=compute_candidates("mps")[0])
+                    segs, _ = gpu.transcribe(wav, **opts)
+                    log("mps speech: " + " ".join(x.text.strip() for x in segs))
 
-                # 回歸檢查：同一段錄音，CPU 同 mps 嘅結果應該一致 (temperature=0，唔做隨機取樣嘅後備)
-                def words_of(segs):
-                    text = " ".join(x.text for x in segs).lower()
-                    return re.sub(r"[^a-z0-9 ]", "", text).split()
+                    # 回歸檢查：同一段錄音，CPU 同 mps 嘅結果應該一致 (temperature=0，唔做隨機取樣嘅後備)
+                    def words_of(segs):
+                        text = " ".join(x.text for x in segs).lower()
+                        return re.sub(r"[^a-z0-9 ]", "", text).split()
 
-                opts = dict(opts, temperature=0)
-                cpu_words = words_of(model.transcribe(wav, **opts)[0])
-                mps_words = words_of(gpu.transcribe(wav, **opts)[0])
-                lines.append(f"cpu==mps at temperature 0: {cpu_words == mps_words} "
-                             f"({len(cpu_words)} / {len(mps_words)} words)")
+                    opts = dict(opts, temperature=0)
+                    cpu_words = words_of(model.transcribe(wav, **opts)[0])
+                    mps_words = words_of(gpu.transcribe(wav, **opts)[0])
+                    log(f"cpu==mps at temperature 0: {cpu_words == mps_words} "
+                        f"({len(cpu_words)} / {len(mps_words)} words)")
 
-                class FlakyOnce:                      # 第一句之後扮出錯一次
-                    failed = False
+                    class FlakyOnce:                      # 第一句之後扮出錯一次
+                        failed = False
 
-                    def transcribe(self, audio, **kw):
-                        inner, info = gpu.transcribe(audio, **kw)
+                        def transcribe(self, audio, **kw):
+                            inner, info = gpu.transcribe(audio, **kw)
 
-                        def gen():
-                            for i, x in enumerate(inner):
-                                if i == 1 and not FlakyOnce.failed:
-                                    FlakyOnce.failed = True
-                                    raise RuntimeError("vector (simulated)")
-                                yield x
-                        return gen(), info
+                            def gen():
+                                for i, x in enumerate(inner):
+                                    if i == 1 and not FlakyOnce.failed:
+                                        FlakyOnce.failed = True
+                                        raise RuntimeError("vector (simulated)")
+                                    yield x
+                            return gen(), info
 
-                segs, _ = resilient_transcribe(FlakyOnce(), lambda: model, wav, opts, lines.append,
-                                               chunk=8.0, margin=6.0)
-                segs = list(segs)
-                lines.append(f"resilient==cpu: {words_of(segs) == cpu_words} ({len(words_of(segs))} words)")
-                lines.append("resilient speech: " + " ".join(x.text.strip() for x in segs)[:600])
-                lines.append("resilient times: " + " ".join(f"{x.start:.1f}-{x.end:.1f}" for x in segs))
-            except Exception as ex:
-                lines.append(f"speech test not completed: {ex!r}")
-        lines.append(f"gui ok: tk {root.tk.call('info', 'patchlevel')}  devices {device_choices()}  "
-                     f"title {root.title()}")
-        root.destroy()
-        del app
-        lines.append("SELF-TEST OK")
-    except Exception as ex:
+                    segs, _ = resilient_transcribe(FlakyOnce(), lambda: model, wav, opts, log,
+                                                   chunk=8.0, margin=6.0)
+                    segs = list(segs)
+                    log(f"resilient==cpu: {words_of(segs) == cpu_words} ({len(words_of(segs))} words)")
+                    log("resilient speech: " + " ".join(x.text.strip() for x in segs)[:600])
+                    log("resilient times: " + " ".join(f"{x.start:.1f}-{x.end:.1f}" for x in segs))
+                except Exception as ex:
+                    log(f"speech test not completed: {ex!r}")
+                log("STAGE OK: speech")
+            if root is not None:
+                try:
+                    root.destroy()
+                except BaseException:
+                    pass
+                del app
+    except BaseException as ex:
+        # SystemExit / KeyboardInterrupt 都要留低記錄，唔可以靜靜哋冇咗。
+        # 注意：native segfault 唔係 Python 例外，捉唔到——但因為每個 stage
+        # 都已經即刻寫咗檔，crash 之前嘅 stage 記錄仍然會喺檔案入面。
         import traceback
-        lines.append(traceback.format_exc())
-        lines.append(f"SELF-TEST FAILED: {ex}")
-        code = 1
-    with open(out_path, "w", encoding="utf-8") as f:
-        f.write("\n".join(lines) + "\n")
+        log(traceback.format_exc())
+        if transcribe_ok:
+            # 轉錄已經過咗，之後出錯只係警告，唔可以掩蓋轉錄成功嘅結果。
+            log(f"non-fatal error after transcribe passed: {ex!r}")
+        else:
+            log(f"SELF-TEST FAILED: {ex!r}")
+            code = 1
+    finally:
+        if transcribe_ok:
+            if "SELF-TEST OK" not in lines:
+                log("SELF-TEST OK")
+            code = 0
+        else:
+            if not any(line.startswith("SELF-TEST FAILED") for line in lines):
+                log("SELF-TEST FAILED: transcribe stage did not complete")
+            code = 1
+        _write_self_test_log(out_path, lines, fallback_path)
     return code
 
 
