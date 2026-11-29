@@ -1,0 +1,236 @@
+# 打包 Windows (.exe) 同 macOS Apple 晶片 (.app)，放上 GitHub Releases。
+# v2：加咗 CI (每次 push / PR 自動跑晒 168+ 個 test)，Windows 打包後
+# 亦會跑 --self-test (同 macOS 一樣)，唔會再出現壞咗嘅 Windows 版靜靜哋上架。
+#
+# 觸發：
+#   - push 去 main：跑 test，test 過咗就自動打包兩個平台、更新正式 release
+#   - pull request：只跑 test，唔打包、唔掂 release
+#   - 手動 (Actions → Build app → Run workflow)：可以揀只打包其中一個平台
+#
+# 版本號由 cantonese_whisper_gui.py 嘅 VERSION 決定：
+#   main = 正式版 (v2.0)；其他 branch = 測試版 (v2.0-test，標記為 Pre-release)
+name: Build app
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: 打包平台
+        type: choice
+        options: [all, windows, macos]
+        default: all
+
+permissions:
+  contents: write        # 建立 release 同 tag
+
+jobs:
+  # v2 新增：每次 push / PR 都跑晒啲 test，打包之前先確保 code 冇爛。
+  # test 失敗 → 之後嘅打包 job 唔會跑。
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies (pinned, see requirements.txt)
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: Run tests
+        run: python -m unittest discover -s tests -v
+
+  # 建立 (或者沿用) release，等之後兩個平台各自上傳自己嘅 zip。
+  # 放上 Releases 而唔用 artifact：唔佔用 Actions artifact 儲存額度。
+  # PR 唔會跑呢個 job，唔會掂到 release。
+  release:
+    needs: test
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.ver.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read version
+        id: ver
+        run: |
+          version="$(sed -n 's/^VERSION = "\(.*\)"/\1/p' cantonese_whisper_gui.py | tr -d '\r')"
+          if [ -z "$version" ]; then echo "VERSION not found in cantonese_whisper_gui.py"; exit 1; fi
+          if [ "$GITHUB_REF_NAME" = "main" ]; then tag="v$version"; else tag="v$version-test"; fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      # 打包全部平台：刪走舊 release 同 tag，喺今次嘅 commit 重新建立。
+      # 只打包一個平台：沿用現有 release (保留另一個平台嘅 zip)，冇先至建立。
+      # 注意：刪走舊 release 之後先 build，萬一 build 失敗，舊版就會唔見咗。
+      # 想穩陣啲，改手動觸發、一次過打包晒先至好。
+      - name: Prepare release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.ver.outputs.tag }}
+          TARGET: ${{ inputs.target }}
+        run: |
+          if [ -z "$TARGET" ]; then TARGET=all; fi   # push 觸發嗰陣冇 inputs，預設打包晒
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            if [ "$TARGET" != "all" ]; then
+              echo "Reusing existing release $TAG"
+              exit 0
+            fi
+            gh release delete "$TAG" --cleanup-tag --yes
+          fi
+          flags=()
+          if [ "$GITHUB_REF_NAME" != "main" ]; then flags+=(--prerelease); fi
+          gh release create "$TAG" \
+            --target "$GITHUB_SHA" \
+            --title "CantoneseWhisper $TAG" \
+            --notes "Built from branch $GITHUB_REF_NAME at commit $GITHUB_SHA. Windows: extract the zip and run CantoneseWhisper.exe. macOS (Apple silicon): the app is not signed by an Apple developer account, so after extracting the zip run these two commands in Terminal once, then double-click the app: 'xattr -cr ~/Downloads/CantoneseWhisper.app' and 'codesign --force --deep --sign - ~/Downloads/CantoneseWhisper.app'." \
+            "${flags[@]}"
+
+  windows:
+    needs: release
+    if: github.event_name != 'pull_request' && (github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'windows')
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          architecture: x64
+
+      - name: Install dependencies (pinned, see requirements.txt)
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+          python -m pip install nvidia-cublas-cu12 "nvidia-cudnn-cu12==9.*"
+
+      - name: Build
+        run: >
+          python -m PyInstaller --noconfirm --onedir --windowed
+          --name CantoneseWhisper
+          --collect-all faster_whisper
+          --collect-all ctranslate2
+          --collect-all av
+          --collect-all opencc
+          --collect-all tokenizers
+          --collect-all onnxruntime
+          --collect-binaries nvidia.cublas
+          --collect-binaries nvidia.cudnn
+          cantonese_whisper_gui.py
+
+      - name: Copy word lists
+        run: Copy-Item nobreak_words.txt, glossary_example.txt dist/CantoneseWhisper/
+
+      # v2 新增：喺打包好嘅 exe 入面真係行一次 (唔開視窗)，同 macOS 嗰邊一樣。
+      # 會載入所有套件、VAD，用 tiny 模型轉錄 3 秒靜音，順便確認介面開得到。
+      # 冇 SELF-TEST OK 呢行就當失敗，唔會將壞版上架。
+      - name: Self-test the packaged exe
+        shell: pwsh
+        run: |
+          dist\CantoneseWhisper\CantoneseWhisper.exe --self-test "$env:RUNNER_TEMP\self-test.txt" --quick
+          if ($LASTEXITCODE -ne 0) { Get-Content "$env:RUNNER_TEMP\self-test.txt"; throw "self-test failed (exit $LASTEXITCODE)" }
+          Get-Content "$env:RUNNER_TEMP\self-test.txt"
+          Select-String -Path "$env:RUNNER_TEMP\self-test.txt" -Pattern "SELF-TEST OK" -ErrorAction Stop | Out-Null
+
+      - name: Zip
+        working-directory: dist
+        run: 7z a -tzip -mx=5 "../CantoneseWhisper-windows-${{ needs.release.outputs.tag }}.zip" CantoneseWhisper
+
+      # v2 新增：確認 zip 入面真係有個 exe，唔係得個空殼。
+      - name: Verify zip contains the exe
+        shell: pwsh
+        env:
+          TAG: ${{ needs.release.outputs.tag }}
+        run: |
+          $zip = "CantoneseWhisper-windows-$env:TAG.zip"
+          if (-not (Test-Path $zip)) { throw "zip missing: $zip" }
+          $listing = 7z l $zip
+          $listing | Out-String | Write-Host
+          if ($listing -notmatch "CantoneseWhisper\.exe") { throw "CantoneseWhisper.exe not found in $zip" }
+
+      - name: Upload to release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.release.outputs.tag }}
+        run: |
+          ls -l "CantoneseWhisper-windows-$TAG.zip"
+          gh release upload "$TAG" "CantoneseWhisper-windows-$TAG.zip" --clobber
+
+  macos:
+    needs: release
+    if: github.event_name != 'pull_request' && (github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'macos')
+    runs-on: macos-latest    # Apple 晶片 (arm64)
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies (pinned, see requirements.txt)
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      # 詞表用 --add-data 放入 app 入面 (第一次執行時會抄去
+      # ~/Library/Application Support/CantoneseWhisper)，唔可以打包之後先抄入去，否則會破壞 app 嘅簽署。
+      - name: Build
+        run: >
+          python -m PyInstaller --noconfirm --onedir --windowed
+          --name CantoneseWhisper
+          --collect-all faster_whisper
+          --collect-all ctranslate2
+          --collect-all av
+          --collect-all opencc
+          --collect-all tokenizers
+          --collect-all onnxruntime
+          --add-data "nobreak_words.txt:."
+          --add-data "glossary_example.txt:."
+          cantonese_whisper_gui.py
+
+      # 喺打包好嘅 app 入面真係行一次 (唔開視窗)：載入所有套件、VAD，用 tiny 模型轉錄 3 秒靜音。
+      - name: Self-test the packaged app
+        env:
+          HOME: ${{ runner.temp }}/home
+        run: |
+          mkdir -p "$HOME"
+          code=0
+          dist/CantoneseWhisper.app/Contents/MacOS/CantoneseWhisper --self-test "$RUNNER_TEMP/self-test.txt" || code=$?
+          cat "$RUNNER_TEMP/self-test.txt" || true
+          exit $code
+
+      - name: Zip
+        env:
+          TAG: ${{ needs.release.outputs.tag }}
+        run: |
+          file dist/CantoneseWhisper.app/Contents/MacOS/CantoneseWhisper
+          codesign -dv dist/CantoneseWhisper.app 2>&1 | head -5 || true
+          ditto -c -k --sequesterRsrc --keepParent dist/CantoneseWhisper.app "CantoneseWhisper-macos-arm64-$TAG.zip"
+          ls -l "CantoneseWhisper-macos-arm64-$TAG.zip"
+
+      # 模擬用戶：解壓 zip，檢查簽署，再用 open 啟動 (同喺 Finder 雙擊一樣經 LaunchServices)。
+      # 直接執行入面嘅程式檔會繞過呢啲檢查，所以要另外測試。
+      - name: Verify the zipped app opens like a double-click
+        env:
+          TAG: ${{ needs.release.outputs.tag }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/unzipped"
+          ditto -x -k "CantoneseWhisper-macos-arm64-$TAG.zip" "$RUNNER_TEMP/unzipped"
+          app="$RUNNER_TEMP/unzipped/CantoneseWhisper.app"
+          codesign --verify --deep --strict "$app" && echo "code signature valid"
+          open -W -n "$app" --args --self-test "$RUNNER_TEMP/launch-test.txt" --quick
+          cat "$RUNNER_TEMP/launch-test.txt"
+          grep -q "SELF-TEST OK" "$RUNNER_TEMP/launch-test.txt"
+
+      - name: Upload to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.release.outputs.tag }}
+        run: gh release upload "$TAG" "CantoneseWhisper-macos-arm64-$TAG.zip" --clobber
