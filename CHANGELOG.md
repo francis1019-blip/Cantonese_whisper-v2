@@ -1,0 +1,72 @@
+# Changelog
+
+## v2.0 (2026-11-30) — 由 v1.7 另外開嘅新版本，舊 repo 完全唔郁
+
+預設模型保持 **large-v3** (用戶試過 large-v3-turbo，轉譯效果較差，v2 唔改預設)。
+
+### 改咗乜 (P0)
+
+1. **CI + Windows smoke test**
+   - 新增 `test` job：每次 push / PR 都自動跑晒啲 test，test 失敗唔會打包。
+   - Workflow 而家喺 push 去 `main`、PR 同手動觸發都會跑，唔再淨係手動。
+     PR 只跑 test，唔打包、唔掂 release。
+   - Windows 打包後會跑 `CantoneseWhisper.exe --self-test --quick`
+     (同 macOS 一樣)，冇 `SELF-TEST OK` 就當失敗，唔會上架。
+   - 打包後檢查 zip 入面真係有 `CantoneseWhisper.exe`。
+2. **Windows 打包補返 `--collect-all onnxruntime`**
+   - macOS 本來已經有，Windows 漏咗，VAD (Silero，靠 onnxruntime)
+     有機會喺 Windows 唔 work。v2 兩邊一致。
+3. **模型下載講清楚，唔再得句「請耐心等候」**
+   - 載入之前話俾用戶知：large-v3 約 3.1 GB、模型儲存喺邊
+     (Hugging Face 快取，Windows：`%USERPROFILE%\.cache\huggingface\hub`)、
+     磁碟剩餘幾多位、唔夠位會警告。
+   - 已經下載過就唔使重新下載，會話俾用戶知。
+   - 下載期間每 30 秒喺記錄區報一次等咗幾耐。
+   - 老實講：faster-whisper 1.2.1 冇下載進度回呼，所以 v2 冇假裝有百分比，
+     用等候提示代替。詳情請睇 README。
+4. **打錯數字唔會 crash**
+   - `save_settings()` 用 `_safe_int_var()`：每行最多字數 / Beam size /
+     斷行浮動打錯字、清咗格，都用返預設值並夾喺範圍內。
+   - 語言揀唔到都用返廣東話，唔會 KeyError。
+   - 關閉程式之前會儲存設定 (轉錄緊嗰陣除外)。
+   - `settings.json` 寫入失敗唔再靜靜哋吞咗：記錄區會有警告，
+     話俾用戶知下次啟動會用返預設值。
+5. **一個壞檔案唔拖死成批**
+   - `work()` 入面每個檔案出錯都記低、跳過、繼續下一個，
+     最後會講完成幾多個、失敗幾多個同邊啲檔案失敗。
+     GPU 出錯先試一次 CPU 重試，重試都失敗先跳過。
+6. **最終 SRT / TXT 用 atomic 寫入**
+   - 之前只有 `.partial.srt` 係 atomic，最終 `.srt` 同 `.txt` 唔係。
+     v2 兩個都先寫 `.tmp` 再取代，唔會留低寫到一半嘅檔案。
+   - TXT 寫入失敗唔會當成成個檔案失敗 (SRT 已經寫好，只係記錄返個錯誤)。
+7. **`fix_overlaps()` 真係唔重疊**
+   - v1.7 嗰版：零長度段加 0.2 秒之後唔檢查，有機會又同下一段重疊
+     (例如 `[[0, 0], [0.1, 0.2]]` 會變成 `[0, 0.2]`，同下一段重疊)。
+   - v2：加完之後再檢查，唔可以超過下一段嘅開始時間。
+     `tests/test_output_safety.py` 入面鎖死舊行為嘅 test 已經更新，
+     並加咗新 test 覆蓋呢個情況 (見下面)。
+8. **Pin 依賴 + 寫 README**
+   - 新增 `requirements.txt`：`faster-whisper==1.2.1`、
+     `opencc-python-reimplemented==0.1.7`、`pyinstaller==6.22.3`
+     (2026-11-30 核實過 PyPI 有呢啲版)。
+   - Workflow Windows / macOS / CI 全部改用 `requirements.txt` 安裝，
+     GPU 嗰啲 NVIDIA 套件繼續喺 Windows job 另外裝。
+   - 新增 `README.md`：下載、第一次下載模型、CPU/GPU、用法、
+     提示詞/熱詞、詞庫/智能斷行、測試、打包、疑難排解。
+
+### Test
+
+- 168 個 → **176 個**，全部 pass (3 個 skip，同 v1.7 一樣，係 opencc 相關)。
+- 新增：
+  - `test_fix_overlaps_v2_zero_duration_does_not_recreate_overlap`、
+    `test_fix_overlaps_never_overlaps`
+  - `test_one_bad_file_does_not_abort_batch_v2`
+  - `ModelDownload` (5 個)：模型體積、快取位置、已快取檢查、
+    下載提示、數字格輸入驗證。
+
+### 冇改嘅嘢 (留返下次)
+
+- 預設提示詞仲係新聞口吻；冇拖放、冇檔案清單、冇「開輸出資料夾」掣；
+  冇輸出資料夾選擇；`resilient_transcribe` 只係 mps 先用；
+  Release 嗰邊 `target == 'all'` 嗰陣會先刪走舊 release (workflow 入面
+  已經加咗警告註解)。呢啲喺 v1.7 review 入面係 P1，v2 集中先改 P0。
