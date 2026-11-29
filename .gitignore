@@ -1,0 +1,10 @@
+__pycache__/
+*.py[cod]
+settings.json
+build/
+dist/
+*.spec
+# v2：轉錄輸出唔應該入 repo (唔包括 nobreak_words.txt / glossary_example.txt)
+*.srt
+*.partial.srt
+*.warnings.txt
