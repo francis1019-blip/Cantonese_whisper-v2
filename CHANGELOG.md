@@ -1,5 +1,46 @@
 # Changelog
 
+## v2.0.1 (2026-11-30) — 修 Windows self-test 失敗
+
+GitHub Actions run #1：test 過咗、macOS 過咗，淨係 Windows 喺
+「Self-test the packaged exe」嗰步 4 秒就死，exit code 1。
+exe 係未寫低 `self-test.txt` 就死咗，所以 workflow 只見到
+`Get-Content` 搵唔到檔案，完全睇唔到真正死因。Build 嗰步本身
+冇爛 (得兩個 warning，macOS 嗰邊都有同樣嘅)。
+
+預設模型保持 **large-v3** (用戶試過 large-v3-turbo，轉譯效果較差)。
+
+### 改咗乜
+
+1. **self-test 逐個 stage 即刻寫 log，唔再等到最後先寫**
+   - 每完成一個 stage (`imports` / `nobreak-words` / `tiny-model` /
+     `gui` / `speech`) 就即刻寫檔兼寫去 stderr，之後就算硬 crash
+     (native segfault，Python 捉唔到)，crash 之前嘅 stage 記錄都仲喺度。
+   - 捉 `BaseException` 而唔係淨係 `Exception`，連 `SystemExit` /
+     `KeyboardInterrupt` 都會留低記錄；最後一定喺 `finally` 再寫一次檔。
+   - 寫唔到 `out_path` 嗰陣，試寫去 exe 隔籬嘅 `self-test-fallback.txt`。
+2. **GUI 失敗唔再拖死成個 self-test**
+   - 無畫面嘅 Windows runner 開唔到 Tk 視窗係預期之內：只要 tiny 模型
+     轉錄嗰步已經過咗，GUI 失敗只係記做 `STAGE WARNING`，照樣出
+     `SELF-TEST OK`。轉錄未過先至當失敗。
+3. **Workflow 嗰步唔再假設個檔案一定存在**
+   - Windows：先 `Test-Path`，檔案唔見咗就講明「output file was NOT
+     created」，再即刻印 exit code，之後先 throw。加咗
+     `HF_HUB_DISABLE_XET=1` 靜返個 hf_xet 警告 (打包版冇裝 hf_xet，
+     用返普通 HTTP 下載，唔影響結果)。
+   - macOS：同樣先檢查檔案存唔存在先 `cat`，邏輯不變。
+4. **Test**
+   - 新增 `tests/test_selftest.py`：逐 stage 寫檔、GUI 失敗照樣 OK、
+     轉錄失敗留低記錄、寫唔到主檔案就用 fallback、workflow YAML 入面
+     有 `Test-Path` 檢查同 `HF_HUB_DISABLE_XET`。
+
+### 未驗證到嘅嘢
+
+- 呢部 Linux VM 冇 Windows、冇 faster-whisper，跑唔到真實轉錄同
+  Windows exe。v2.0.1 係令下次失敗嗰陣睇得到死因，唔係保證 Windows
+  一定過——如果下次仲係死喺 `tiny-model` 嗰步，就係模型下載 / VAD /
+  onnxruntime 嗰邊嘅問題，要再跟 log 修。
+
 ## v2.0 (2026-11-30) — 由 v1.7 另外開嘅新版本，舊 repo 完全唔郁
 
 預設模型保持 **large-v3** (用戶試過 large-v3-turbo，轉譯效果較差，v2 唔改預設)。
