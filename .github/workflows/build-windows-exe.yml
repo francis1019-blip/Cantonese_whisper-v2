@@ -8,7 +8,7 @@
 #   - 手動 (Actions → Build app → Run workflow)：可以揀只打包其中一個平台
 #
 # 版本號由 cantonese_whisper_gui.py 嘅 VERSION 決定：
-#   main = 正式版 (v2.0)；其他 branch = 測試版 (v2.0-test，標記為 Pre-release)
+#   main = 正式版 (v2.0.1)；其他 branch = 測試版 (v2.0.1-test，標記為 Pre-release)
 name: Build app
 
 on:
@@ -130,13 +130,29 @@ jobs:
       # v2 新增：喺打包好嘅 exe 入面真係行一次 (唔開視窗)，同 macOS 嗰邊一樣。
       # 會載入所有套件、VAD，用 tiny 模型轉錄 3 秒靜音，順便確認介面開得到。
       # 冇 SELF-TEST OK 呢行就當失敗，唔會將壞版上架。
+      # v2.0.1：舊版喺 exe 未寫低 self-test.txt 就死咗嗰陣，Get-Content 本身
+      # 會先拋錯，真正死因完全睇唔到。新版先檢查檔案存唔存在、即刻記錄 exit code，
+      # 就算檔案唔見咗都講得清楚係邊一步出事。HF_HUB_DISABLE_XET=1 係為咗
+      # 靜返個 hf_xet 警告 (打包版冇裝 hf_xet，用返普通 HTTP 下載，唔影響結果)。
       - name: Self-test the packaged exe
         shell: pwsh
+        env:
+          HF_HUB_DISABLE_XET: "1"
         run: |
-          dist\CantoneseWhisper\CantoneseWhisper.exe --self-test "$env:RUNNER_TEMP\self-test.txt" --quick
-          if ($LASTEXITCODE -ne 0) { Get-Content "$env:RUNNER_TEMP\self-test.txt"; throw "self-test failed (exit $LASTEXITCODE)" }
-          Get-Content "$env:RUNNER_TEMP\self-test.txt"
-          Select-String -Path "$env:RUNNER_TEMP\self-test.txt" -Pattern "SELF-TEST OK" -ErrorAction Stop | Out-Null
+          $out = "$env:RUNNER_TEMP\self-test.txt"
+          if (Test-Path $out) { Remove-Item $out }
+          dist\CantoneseWhisper\CantoneseWhisper.exe --self-test $out --quick
+          $code = $LASTEXITCODE
+          Write-Host "self-test exit code: $code"
+          if (Test-Path $out) {
+            Get-Content $out
+          } else {
+            Write-Host "self-test output file was NOT created: $out"
+            Write-Host "The exe exited (code $code) before writing its log — check the stages above in the log for the last STAGE line."
+          }
+          if ($code -ne 0) { throw "self-test failed (exit $code)" }
+          if (-not (Test-Path $out)) { throw "self-test output file missing: $out" }
+          Select-String -Path $out -Pattern "SELF-TEST OK" -ErrorAction Stop | Out-Null
 
       - name: Zip
         working-directory: dist
@@ -196,14 +212,21 @@ jobs:
           cantonese_whisper_gui.py
 
       # 喺打包好嘅 app 入面真係行一次 (唔開視窗)：載入所有套件、VAD，用 tiny 模型轉錄 3 秒靜音。
+      # v2.0.1：同 Windows 一樣，先檢查檔案存唔存在先 cat，唔好等 cat 失敗先知檔案唔見咗。
       - name: Self-test the packaged app
         env:
           HOME: ${{ runner.temp }}/home
+          HF_HUB_DISABLE_XET: "1"
         run: |
           mkdir -p "$HOME"
           code=0
           dist/CantoneseWhisper.app/Contents/MacOS/CantoneseWhisper --self-test "$RUNNER_TEMP/self-test.txt" || code=$?
-          cat "$RUNNER_TEMP/self-test.txt" || true
+          echo "self-test exit code: $code"
+          if [ -f "$RUNNER_TEMP/self-test.txt" ]; then
+            cat "$RUNNER_TEMP/self-test.txt"
+          else
+            echo "self-test output file was NOT created: $RUNNER_TEMP/self-test.txt"
+          fi
           exit $code
 
       - name: Zip
