@@ -1,0 +1,8 @@
+# CantoneseWhisper v2 — 已 pin 嘅依賴版本 (2026-11-30 核實過 PyPI 有呢啲版)。
+# faster-whisper 1.2.1 係最新穩定版 (2025-10-31)；opencc-python-reimplemented
+# 0.1.7 係最新版；PyInstaller 6.22.3 係寫呢份清單嗰陣嘅最新版。
+# 想升級其中一個，請先喺本機跑 `python -m unittest discover -s tests`，
+# 再喺 GitHub 跑一次 workflow，確認打包同 self-test 都過到先好改。
+faster-whisper==1.2.1
+opencc-python-reimplemented==0.1.7
+pyinstaller==6.22.3
