@@ -1,5 +1,5 @@
-"""v2.0.1 self-test 測試：Windows run #1 嘅教訓 — exe 未寫低 log 就死咗，
-workflow 只見到 Get-Content 搵唔到檔案。呢啲 test 用假模型 / 假 Tk，
+"""v2.0.2 self-test 測試：Windows run #5 嘅教訓 — self-test 本身 pass 咗，
+workflow 嗰步因為 PowerShell 唔等 --windowed exe 跑完就檢查，先至失敗。
 唔需要 GPU / 模型 / 真實轉錄。"""
 import io
 import os
@@ -141,8 +141,8 @@ class SelfTest(unittest.TestCase):
         return code, text, out
 
     def test_version_is_2_0_1_and_large_v3_kept(self):
-        self.assertEqual(g.VERSION, "2.0.1")
-        self.assertEqual(g.DEFAULTS["model"], "large-v3", "v2.0.1 保持 large-v3，唔用 turbo")
+        self.assertEqual(g.VERSION, "2.0.2")
+        self.assertEqual(g.DEFAULTS["model"], "large-v3", "v2.0.2 保持 large-v3，唔用 turbo")
 
     def test_gui_ok_passes(self):
         code, text, _ = self.run_self_test("ok")
@@ -230,6 +230,23 @@ class Workflow(unittest.TestCase):
         with open(path, encoding="utf-8") as f:
             text = f.read()
         self.assertIn("SELF-TEST OK", text)
+
+    def test_workflow_windows_self_test_waits_for_exe(self):
+        # v2.0.2：run #5 證明 PowerShell 直接跑 --windowed exe 唔會等佢跑完，
+        # $LASTEXITCODE 係空白。一定要用 Start-Process -Wait -PassThru，
+        # exit code 由 $proc.ExitCode 攞，stdout/stderr redirect 去檔案。
+        path = os.path.join(ROOT, ".github", "workflows", "build-windows-exe.yml")
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        self.assertIn("Start-Process", text)
+        self.assertIn("-Wait", text)
+        self.assertIn("-PassThru", text)
+        self.assertIn("$proc.ExitCode", text)
+        self.assertIn("-RedirectStandardOutput", text)
+        self.assertIn("-RedirectStandardError", text)
+        self.assertIn("self-test exit code unknown", text)
+        self.assertNotIn("$LASTEXITCODE", text,
+                         "Windows self-test 唔可以再靠 $LASTEXITCODE")
 
 
 if __name__ == "__main__":
