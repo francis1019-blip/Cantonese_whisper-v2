@@ -1,4 +1,4 @@
-"""v2.0.3 self-test 測試：Windows run #9 嘅教訓 — self-test 本身 pass 咗，
+"""v2.0.4 self-test 測試：Windows run #9 嘅教訓 — self-test 本身 pass 咗，
 workflow 嗰步因為 PowerShell 唔等 --windowed exe 跑完就檢查，先至失敗。
 唔需要 GPU / 模型 / 真實轉錄。"""
 import io
@@ -141,8 +141,8 @@ class SelfTest(unittest.TestCase):
         return code, text, out
 
     def test_version_is_2_0_1_and_large_v3_kept(self):
-        self.assertEqual(g.VERSION, "2.0.3")
-        self.assertEqual(g.DEFAULTS["model"], "large-v3", "v2.0.3 保持 large-v3，唔用 turbo")
+        self.assertEqual(g.VERSION, "2.0.4")
+        self.assertEqual(g.DEFAULTS["model"], "large-v3", "v2.0.4 保持 large-v3，唔用 turbo")
 
     def test_gui_ok_passes(self):
         code, text, _ = self.run_self_test("ok")
@@ -261,6 +261,21 @@ class Workflow(unittest.TestCase):
                          "workflow 入面唔應該再有 -notmatch")
         self.assertIn('if (-not ($listing -match "CantoneseWhisper\\.exe"))',
                       text)
+
+    def test_workflow_has_concurrency_cancel_in_progress(self):
+        # v2.0.4：逐個檔案推上 main 嗰陣，每次 push 都觸發一次完整 run，
+        # 推到一半 repo 未齊，嗰次 run 一定失敗仲會 send 失敗通知。
+        # 加 concurrency 令新 push 取消緊跑緊嗰個舊 run (cancelled，
+        # 唔係 failure)，淨係跑最新嗰次。
+        import yaml
+        path = os.path.join(ROOT, ".github", "workflows", "build-windows-exe.yml")
+        with open(path, encoding="utf-8") as f:
+            data = yaml.safe_load(f)
+        self.assertIn("concurrency", data)
+        self.assertIn("build-app-", data["concurrency"]["group"],
+                      "同一個 branch 嘅 run 要用同一個 group")
+        self.assertTrue(data["concurrency"]["cancel-in-progress"],
+                        "新 push 要取消緊跑緊嘅舊 run")
 
 
 if __name__ == "__main__":
