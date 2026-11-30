@@ -274,6 +274,34 @@ class ModelDownload(unittest.TestCase):
             self.assertTrue(g.is_model_cached("large-v3", cache))
             self.assertFalse(g.is_model_cached("medium", cache))
 
+    def test_is_model_cached_no_substring_false_positive_v205(self):
+        # v2.0.5：以前用「包含」比對，turbo 嘅快取會令 large-v3 誤報已快取，
+        # distil-small.en 會令 small 誤報已快取。
+        with tempfile.TemporaryDirectory() as cache:
+            for name in ("models--mobiuslabsgmbh--faster-whisper-large-v3-turbo",
+                         "models--Systran--faster-distil-whisper-small.en",
+                         "models--someone--faster-whisper-medium-cantonese"):
+                os.makedirs(os.path.join(cache, name, "snapshots", "abc"))
+            self.assertFalse(g.is_model_cached("large-v3", cache))
+            self.assertFalse(g.is_model_cached("small", cache))
+            self.assertFalse(g.is_model_cached("medium", cache))
+            self.assertTrue(g.is_model_cached("large-v3-turbo", cache))
+            self.assertTrue(g.is_model_cached("someone/faster-whisper-medium-cantonese", cache))
+            logs = []
+            self.assertFalse(g.announce_model_download({"model": "large-v3"}, logs.append, cache))
+            self.assertTrue(any("約 3.1 GB" in m for m in logs), logs)
+
+    def test_is_model_cached_needs_snapshot(self):
+        with tempfile.TemporaryDirectory() as cache:
+            os.makedirs(os.path.join(cache, "models--Systran--faster-whisper-large-v3", "snapshots"))
+            self.assertFalse(g.is_model_cached("large-v3", cache))      # 下載未完成，snapshot 係空
+
+    def test_model_repo_id(self):
+        self.assertEqual(g.model_repo_id("owner/repo"), "owner/repo")
+        self.assertEqual(g.model_repo_id("large-v3"), "Systran/faster-whisper-large-v3")
+        self.assertEqual(g.model_repo_id("large-v3-turbo"), "mobiuslabsgmbh/faster-whisper-large-v3-turbo")
+        self.assertEqual(g.model_repo_id("distil-small.en"), "Systran/faster-distil-whisper-small.en")
+
     def test_announce_download_cached_and_missing(self):
         logs = []
         with tempfile.TemporaryDirectory() as cache:

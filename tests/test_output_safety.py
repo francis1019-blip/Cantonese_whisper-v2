@@ -459,6 +459,78 @@ class WorkFlow(unittest.TestCase):
             self.assertTrue(any("完成 2 個檔案，失敗 1 個" in m for m in logs), logs)
             self.assertNotIn("全部完成。", logs)
 
+    def _mps_app(self, mps_fail_on, cpu_fail_on):
+        class PathModel(tg.FakeModel):
+            def __init__(self, fail_on):
+                super().__init__(three_segments())
+                self.fail_on, self.paths = fail_on, []
+
+            def transcribe(self, path, **kw):
+                self.paths.append(os.path.basename(path))
+                if any(n in path for n in self.fail_on):
+                    raise RuntimeError("Invalid data found when processing input")
+                return super().transcribe(path, **kw)
+
+        mps, cpu = PathModel(mps_fail_on), PathModel(cpu_fail_on)
+        app = self.make_app(mps)
+        app.model_key = ("large-v3", "mps", "float16")
+        loads = []
+        app.load_model = lambda c: loads.append(c["device"]) or mps
+        app._cpu_model = (g.DEFAULTS["model"], cpu)          # 後備 CPU 模型 (唔使真係載入)
+        return app, mps, cpu, loads
+
+    def test_mps_bad_file_does_not_switch_rest_of_batch_to_cpu_v205(self):
+        # v2.0.5：mps 遇到壞檔案 (任何錯誤都當 GPU 錯誤)，只係嗰個檔案用 CPU 重試，
+        # 下一個檔案照用 mps，唔會成批餘下檔案都變 CPU。
+        with tempfile.TemporaryDirectory() as d:
+            app, mps, cpu, loads = self._mps_app(["b.mp4"], ["b.mp4"])
+            files = [os.path.join(d, n) for n in ("a.mp4", "b.mp4", "c.mp4")]
+            g.App.work(app, dict(g.DEFAULTS, to_traditional=False), files)
+            self.assertEqual(sorted(os.listdir(d)), ["a.srt", "c.srt"])
+            self.assertEqual(mps.paths, ["a.mp4", "b.mp4", "c.mp4"])   # c 仲係用 mps
+            self.assertEqual(cpu.paths, ["b.mp4"])                      # CPU 只係重試 b
+            self.assertEqual(loads, ["auto"])                           # 只有開頭嗰次，冇換走 mps 模型
+            self.assertEqual(app.model_key[1], "mps")
+            logs = self.logs(app)
+            self.assertTrue(any("跳過 b.mp4" in m for m in logs), logs)
+            self.assertTrue(any("完成 2 個檔案，失敗 1 個" in m for m in logs), logs)
+
+    def test_mps_error_cpu_retry_succeeds_then_back_to_mps_v205(self):
+        with tempfile.TemporaryDirectory() as d:
+            app, mps, cpu, loads = self._mps_app(["b.mp4"], [])
+            files = [os.path.join(d, n) for n in ("a.mp4", "b.mp4", "c.mp4")]
+            g.App.work(app, dict(g.DEFAULTS, to_traditional=False), files)
+            self.assertEqual(sorted(os.listdir(d)), ["a.srt", "b.srt", "c.srt"])
+            self.assertEqual(mps.paths, ["a.mp4", "b.mp4", "c.mp4"])
+            self.assertEqual(cpu.paths, ["b.mp4"])
+            logs = self.logs(app)
+            self.assertIn("全部完成。", logs)
+            speeds = [m for m in logs if m.startswith("  用時")]
+            self.assertEqual(["(cpu" in m for m in speeds], [False, True, False], speeds)
+
+    def test_cuda_error_still_switches_to_cpu(self):
+        # CUDA 嘅行為唔變：函式庫問題會一直出，所以餘下檔案都用 CPU。
+        class CudaFail(tg.FakeModel):
+            def transcribe(self, path, **kw):
+                raise RuntimeError("Library cublas64_12.dll is not found")
+
+        with tempfile.TemporaryDirectory() as d:
+            gpu, cpu = CudaFail(three_segments()), tg.FakeModel(three_segments())
+            app = self.make_app(gpu)
+            app.model_key = ("large-v3", "cuda", "float16")
+
+            def load(c):
+                if c["device"] != "cpu":                   # work() 開頭嗰次：GPU 模型
+                    return gpu
+                app.model_key = ("large-v3", "cpu", "int8")
+                return cpu
+            app.load_model = load
+            files = [os.path.join(d, n) for n in ("a.mp4", "b.mp4")]
+            g.App.work(app, dict(g.DEFAULTS, to_traditional=False), files)
+            self.assertEqual(sorted(os.listdir(d)), ["a.srt", "b.srt"])
+            self.assertEqual(app.model_key[1], "cpu")
+            self.assertIn("全部完成。", self.logs(app))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)

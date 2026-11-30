@@ -11,9 +11,9 @@
 ## 下載 (一般用戶，唔使裝 Python)
 
 1. 去 GitHub Releases 下載最新版：
-   - Windows：`CantoneseWhisper-windows-v2.0.zip`，解壓後雙擊入面嘅
-     `CantoneseWhisper.exe`。
-   - macOS (Apple 晶片)：`CantoneseWhisper-macos-arm64-v2.0.zip`，解壓後第一次
+   - Windows：`CantoneseWhisper-windows-v2.0.x.zip` (例如 `…-v2.0.5.zip`)，
+     解壓後雙擊入面嘅 `CantoneseWhisper.exe`。
+   - macOS (Apple 晶片)：`CantoneseWhisper-macos-arm64-v2.0.x.zip`，解壓後第一次
      要喺 Terminal 行一次
      `xattr -cr ~/Downloads/CantoneseWhisper.app` 同
      `codesign --force --deep --sign - ~/Downloads/CantoneseWhisper.app`，
@@ -44,7 +44,8 @@
 - 冇顯示卡：用 CPU (`int8`)，large-v3 會慢好多，長錄音請預留時間，
   或者改用 `medium` / `small` 試下效果。
 - Apple 晶片 Mac：`auto` 會用 MPS (實驗性質)，途中出錯會自動交畀 CPU
-  處理出事嗰段。
+  處理出事嗰段。成個檔案都轉唔到嘅話，只係嗰個檔案改用 CPU 重試，
+  下一個檔案照用 MPS。
 
 ## 用法
 
@@ -64,7 +65,8 @@
 - **提示詞**只影響開頭，寫成自然句子 (例如「各位觀眾晚上好，歡迎收看新聞。」)，
   唔好寫指令 (例如「請用繁體中文書寫」)。
 - **熱詞**每段都生效，只放人名、地名等專有名詞，用空格分隔。
-  熱詞太長 (超過約 100 個 token) 會被模型截走，程式會警告你。
+  熱詞太長 (超過 223 個 token) 會被模型截走，程式會警告你。
+  (自訂詞庫正字加入熱詞嗰陣，正字部分另外最多用 100 個 token。)
 - 程式會偵測提示詞 / 熱詞有冇洩漏入字幕 (只警告，唔會改輸出)，
   警告會寫喺 `.warnings.txt`。
 
@@ -99,8 +101,11 @@ pip install nvidia-cublas-cu12 "nvidia-cudnn-cu12==9.*"
 python -m unittest discover -s tests -v
 ```
 
-v2 有 176 個 test (v1.7 係 168 個)，新增嘅包括 `fix_overlaps` 零長度
-重疊修正、一個壞檔案唔拖死成批、模型下載資訊同數字格輸入驗證。
+v2 有 194 個 test (v1.7 係 168 個)，新增嘅包括 `fix_overlaps` 零長度
+重疊修正、一個壞檔案唔拖死成批、模型下載資訊同數字格輸入驗證、
+模型快取判斷、mps 出錯唔會令成批改用 CPU。
+冇 tkinter 嘅環境 (例如部分 Linux) 會有 6 個 self-test 嘅 test 出錯，
+GitHub Actions 有 tkinter，唔受影響。
 
 ## 打包 (GitHub Actions)
 
@@ -133,5 +138,5 @@ Workflow 喺 `.github/workflows/build-windows-exe.yml`：
 - `requirements.txt` — 已 pin 嘅依賴版本
 - `nobreak_words.txt` — 智能斷行用嘅不可拆詞
 - `glossary_example.txt` — 自訂詞庫格式例子
-- `tests/` — 176 個 test
+- `tests/` — 194 個 test
 - `.github/workflows/build-windows-exe.yml` — CI + 打包 workflow

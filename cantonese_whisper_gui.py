@@ -172,7 +172,7 @@ def compute_candidates(device):
         return ["float16", "float32"]
     return ["int8"]
 
-VERSION = "2.0.4"
+VERSION = "2.0.5"
 
 DEFAULTS = {
     "model": "large-v3",
@@ -233,9 +233,38 @@ def hf_cache_dir():
     return os.path.join(os.path.expanduser("~"), ".cache", "huggingface", "hub")
 
 
+# faster-whisper 內置模型名 → Hugging Face repo (faster_whisper.utils._MODELS 攞唔到時用)。
+_BUILTIN_REPO_OVERRIDES = {
+    "large-v3-turbo": "mobiuslabsgmbh/faster-whisper-large-v3-turbo",
+    "turbo": "mobiuslabsgmbh/faster-whisper-large-v3-turbo",
+}
+
+
+def model_repo_id(model):
+    """模型名 → Hugging Face repo id。有「/」就當係 repo id 原樣用；
+    內置名稱優先跟 faster-whisper 自己嘅對照表，攞唔到就用已知規則。"""
+    if "/" in model:
+        return model
+    try:
+        from faster_whisper.utils import _MODELS
+        repo = _MODELS.get(model)
+        if repo:
+            return repo
+    except Exception:
+        pass
+    if model in _BUILTIN_REPO_OVERRIDES:
+        return _BUILTIN_REPO_OVERRIDES[model]
+    if model.startswith("distil-"):
+        return "Systran/faster-distil-whisper-" + model[len("distil-"):]
+    return "Systran/faster-whisper-" + model
+
+
 def is_model_cached(model, cache=None):
-    """模型係咪已經喺本機快取 (啟發式檢查：快取入面有冇對應嘅模型資料夾)。
-    本機資料夾模型一定當作已快取。"""
+    """模型係咪已經喺本機快取 (快取入面有冇對應 repo 嘅資料夾，而且有 snapshot)。
+    本機資料夾模型一定當作已快取。
+    v2.0.5 修正：以前用「資料夾名包含模型名」比對，large-v3 會錯認
+    large-v3-turbo 嘅快取、small 會錯認 distil-small.en，結果話「唔使下載」
+    但其實要落 3.1 GB。而家一定要資料夾名同 repo 完全一樣 (唔分大小寫)。"""
     if not model:
         return False
     if os.path.isdir(model):
@@ -243,14 +272,10 @@ def is_model_cached(model, cache=None):
     cache = cache or hf_cache_dir()
     if not os.path.isdir(cache):
         return False
-    # 內置模型喺快取入面叫 models--Systran--faster-whisper-large-v3；
-    # 自訂 repo 叫 models--<owner>--<repo>。
-    candidates = [model.replace("/", "--")]
-    if "/" not in model:
-        candidates.append("faster-whisper-" + model)
+    wanted = "models--" + model_repo_id(model).replace("/", "--").lower()
     try:
         for name in os.listdir(cache):
-            if any(c.lower() in name.lower() for c in candidates):
+            if name.lower() == wanted:
                 snap = os.path.join(cache, name, "snapshots")
                 if os.path.isdir(snap) and os.listdir(snap):
                     return True
@@ -1378,8 +1403,8 @@ class App:
                 json.dump(self.cfg, f, ensure_ascii=False, indent=2)
             self._settings_save_error = None
         except Exception as ex:
-            # v2：唔再靜靜哋吞咗佢。記低錯誤，等下次啟動 / 記錄區話俾用戶知，
-            # 唔會以為設定已經儲存咗，下次開返又變返預設。
+            # v2：唔再靜靜哋吞咗佢，即刻喺記錄區話俾用戶知 (錯誤亦記喺
+            # _settings_save_error，方便 test 檢查)，唔會以為設定已經儲存咗。
             self._settings_save_error = str(ex)
             try:
                 self.say(f"⚠ 設定儲存失敗 ({ex})，下次啟動會用返預設值；"
@@ -1506,10 +1531,14 @@ class App:
             self._cpu_model = (key, WhisperModel(cfg["model"], device="cpu", compute_type="int8"))
         return self._cpu_model[1]
 
-    def transcribe_one(self, model, path, cfg, converter, splitter, glossary=None, hotwords=None, out_base=None):
+    def transcribe_one(self, model, path, cfg, converter, splitter, glossary=None, hotwords=None, out_base=None,
+                       device=None):
         """glossary：自訂詞庫 (None = 唔替換)；hotwords：None = 按設定 (base_hotwords)；
-        out_base：輸出路徑 (唔連副檔名)，None = 同輸入檔同名。
+        out_base：輸出路徑 (唔連副檔名)，None = 同輸入檔同名；
+        device：model 實際用緊嘅裝置，None = 跟 self.model_key (mps 先會用 resilient_transcribe)。
         回傳 True = 轉錄完成；False = 用戶中途停止 (已完成部分寫入 .partial.srt)。"""
+        if device is None:
+            device = (getattr(self, "model_key", None) or ("", "", ""))[1]
         if hotwords is None:
             hotwords = base_hotwords(cfg)
         detector = make_leak_detector(cfg, hotwords, converter)
@@ -1530,7 +1559,7 @@ class App:
             hotwords=hotwords,
             condition_on_previous_text=False,
         )
-        if (getattr(self, "model_key", None) or ("", "", ""))[1] == "mps":
+        if device == "mps":
             # Apple 晶片 GPU (實驗性質)：途中出錯只將出事嗰段交畀 CPU
             segments, info = resilient_transcribe(model, lambda: App.cpu_model(self, cfg), path, options, self.say)
         else:
@@ -1688,6 +1717,7 @@ class App:
                 if base != os.path.splitext(path)[0]:
                     self.say(f"  為免覆寫，輸出檔名改為 {os.path.basename(base)}.srt")
                 started = time.monotonic()
+                used_device = self.model_key[1]
                 try:
                     done = self.transcribe_one(model, path, cfg, converter, splitter, glossary, hotwords, base)
                 except Exception as ex:
@@ -1696,14 +1726,24 @@ class App:
                     retried = False
                     if self.model_key[1] != "cpu" and is_gpu_error(ex, self.model_key[1]):
                         self.say(f"GPU 出錯：{ex}")
-                        if self.model_key[1] == "mps":
-                            self.say("改用 CPU 由頭重試…（mps 係實驗性質，有機會出錯）")
-                        else:
-                            self.say("改用 CPU 重試…（如需使用 GPU，請檢查驅動程式及 CUDA 函式庫）")
                         try:
-                            cfg = dict(cfg, device="cpu")
-                            model = self.load_model(cfg)
-                            done = self.transcribe_one(model, path, cfg, converter, splitter, glossary, hotwords, base)
+                            if self.model_key[1] == "mps":
+                                # v2.0.5：mps 任何錯誤都當 GPU 錯誤 (連壞檔案都係)，所以只係
+                                # 呢個檔案用後備 CPU 模型重試；mps 模型保留，下一個檔案照用 mps，
+                                # 唔會因為一個壞檔案令成批餘下檔案都慢幾倍。
+                                self.say("呢個檔案改用 CPU 由頭重試…（mps 係實驗性質；下一個檔案會照用 mps）")
+                                cpu = App.cpu_model(self, cfg)
+                                done = self.transcribe_one(cpu, path, cfg, converter, splitter, glossary, hotwords,
+                                                           base, device="cpu")
+                                used_device = "cpu"
+                            else:
+                                # CUDA 錯誤通常係驅動 / 函式庫問題，會一直出，所以餘下檔案都改用 CPU。
+                                self.say("改用 CPU 重試…（如需使用 GPU，請檢查驅動程式及 CUDA 函式庫）")
+                                cfg = dict(cfg, device="cpu")
+                                model = self.load_model(cfg)
+                                done = self.transcribe_one(model, path, cfg, converter, splitter, glossary,
+                                                           hotwords, base)
+                                used_device = self.model_key[1]
                             retried = True
                         except Exception as ex2:
                             self.say(f"  出錯：{ex2}，跳過 {os.path.basename(path)}，繼續下一個")
@@ -1716,7 +1756,7 @@ class App:
                         failed_names.append(os.path.basename(path))
                         continue
                 self.say("  " + format_speed(time.monotonic() - started, getattr(self, "_last_duration", 0),
-                                             self.model_key[1]))
+                                             used_device))
                 if done is False:
                     break
                 finished += 1
