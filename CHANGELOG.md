@@ -1,5 +1,35 @@
 # Changelog
 
+## v2.0.4 (2026-11-30) — 加 concurrency，中間嘅 push 唔再當失敗
+
+v2.0.3 最終 run #13 (commit de8fe97) 已經全過：test、release、
+Windows、macOS 全部 pass，self-test 同 zip 檢查都過埋，成功上架。
+但係推 v2.0.3 嗰陣收到嘅失敗通知，係中間 #10 至 #12 嗰幾次 run：
+每推一個檔案上 main，GitHub 就觸發一次完整 run，推到一半嗰陣
+repo 未齊，嗰次 run 一定失敗，仲會每次都 send 失敗通知。
+
+預設模型保持 **large-v3** (用戶試過 large-v3-turbo，轉譯效果較差)。
+
+### 改咗乜
+
+1. **Workflow 加 `concurrency`**
+   - `group: build-app-${{ github.ref }}`，
+     `cancel-in-progress: true`。
+   - 之後逐個檔案推嗰陣，新 push 會取消緊跑緊嗰個舊 run (變成
+     cancelled，唔係 failure，唔會 send 失敗通知)，淨係跑最新
+     嗰次。程式本身、self-test、zip 檢查、build、release、macOS
+     全部冇郁。
+2. **Test**
+   - `tests/test_selftest.py` 新增 workflow 檢查：一定要有
+     `concurrency` 並且 `cancel-in-progress: true`；VERSION
+     檢查升做 2.0.4。
+
+### 未驗證到嘅嘢
+
+- 呢部 Linux VM 冇 GitHub Actions，跑唔到真正嘅 concurrency 行為。
+  下一個逐個檔案推嗰陣，中間嘅 run 應該顯示 cancelled 而唔係
+  failure，先至係真正嘅驗證。
+
 ## v2.0.3 (2026-11-30) — 修 Windows「Verify zip contains the exe」誤判
 
 GitHub Actions run #9 (v2.0.2，commit ca8c2ec)：test 過咗、macOS 過咗、
