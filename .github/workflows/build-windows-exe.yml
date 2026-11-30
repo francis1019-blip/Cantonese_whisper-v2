@@ -8,7 +8,7 @@
 #   - 手動 (Actions → Build app → Run workflow)：可以揀只打包其中一個平台
 #
 # 版本號由 cantonese_whisper_gui.py 嘅 VERSION 決定：
-#   main = 正式版 (v2.0.2)；其他 branch = 測試版 (v2.0.2-test，標記為 Pre-release)
+#   main = 正式版 (v2.0.3)；其他 branch = 測試版 (v2.0.3-test，標記為 Pre-release)
 name: Build app
 
 on:
@@ -174,7 +174,7 @@ jobs:
           if (-not (Test-Path $zip)) { throw "zip missing: $zip" }
           $listing = 7z l $zip
           $listing | Out-String | Write-Host
-          if ($listing -notmatch "CantoneseWhisper\.exe") { throw "CantoneseWhisper.exe not found in $zip" }
+          if (-not ($listing -match "CantoneseWhisper\.exe")) { throw "CantoneseWhisper.exe not found in $zip" }
 
       - name: Upload to release
         shell: bash
