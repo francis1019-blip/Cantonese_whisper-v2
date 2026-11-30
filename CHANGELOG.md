@@ -1,5 +1,42 @@
 # Changelog
 
+## v2.0.2 (2026-11-30) — 修 Windows workflow 唔等 exe 跑完
+
+GitHub Actions run #5 (v2.0.1，commit 982df25)：test 過咗、macOS 過咗、
+release 過咗，淨係 Windows 喺「Self-test the packaged exe」嗰步失敗。
+但係個 log 證明 self-test 本身係 **pass** 嘅：全部 STAGE 都係 OK，
+最後有 `SELF-TEST OK`，tiny 模型載入同轉錄都成功，GUI 都開到。
+
+死因係 workflow 嗰步，唔係個程式：個 exe 係 PyInstaller `--windowed`
+打包嘅 GUI 程式，PowerShell 直接跑佢係唔會等佢跑完就即刻行下一步，
+所以 exit code 係空白、`Test-Path` 檢查嗰陣 `self-test.txt` 仲未寫好，
+於是就 throw 咗。macOS 嗰邊 bash 會等子程式跑完，所以無事。
+
+預設模型保持 **large-v3** (用戶試過 large-v3-turbo，轉譯效果較差)。
+
+### 改咗乜
+
+1. **Windows self-test 嗰步改用 `Start-Process -Wait -PassThru`**
+   - 等個 exe 真係跑完先檢查；exit code 由 `$proc.ExitCode` 攞，
+     唔再靠 `$LASTEXITCODE` (對 `--windowed` GUI exe 嚟講係空白)。
+   - stdout / stderr redirect 去暫存檔案再 `Get-Content` 印出嚟，
+     STAGE 記錄唔會唔見。
+   - exit code 係 `$null` 都當失敗，講明「did not report an exit code」。
+   - 其餘檢查同 v2.0.1 一樣：先 `Test-Path`、非零 exit 就 throw、
+     檔案唔見咗就 throw、一定要有 `SELF-TEST OK`。
+   - macOS、build、release 嗰啲 job 完全冇郁。
+2. **Test**
+   - `tests/test_selftest.py` 新增 workflow 檢查：一定要有
+     `Start-Process -Wait -PassThru`、`$proc.ExitCode`、
+     `RedirectStandardOutput` / `RedirectStandardError`，而且唔可以
+     再用 `$LASTEXITCODE`；VERSION 檢查升做 2.0.2。
+
+### 未驗證到嘅嘢
+
+- 呢部 Linux VM 冇 Windows，跑唔到真正嘅 `Start-Process` 同 Windows
+  exe。v2.0.2 嘅修法係針對 run #5 個 log 已經證實咗嘅死因，下一個
+  GitHub Actions run 先係真正嘅驗證。
+
 ## v2.0.1 (2026-11-30) — 修 Windows self-test 失敗
 
 GitHub Actions run #1：test 過咗、macOS 過咗，淨係 Windows 喺
