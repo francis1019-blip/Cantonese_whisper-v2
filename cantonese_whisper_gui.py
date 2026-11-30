@@ -172,7 +172,7 @@ def compute_candidates(device):
         return ["float16", "float32"]
     return ["int8"]
 
-VERSION = "2.0.3"
+VERSION = "2.0.4"
 
 DEFAULTS = {
     "model": "large-v3",
