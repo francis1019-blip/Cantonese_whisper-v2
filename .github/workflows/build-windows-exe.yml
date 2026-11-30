@@ -8,7 +8,7 @@
 #   - 手動 (Actions → Build app → Run workflow)：可以揀只打包其中一個平台
 #
 # 版本號由 cantonese_whisper_gui.py 嘅 VERSION 決定：
-#   main = 正式版 (v2.0.1)；其他 branch = 測試版 (v2.0.1-test，標記為 Pre-release)
+#   main = 正式版 (v2.0.2)；其他 branch = 測試版 (v2.0.2-test，標記為 Pre-release)
 name: Build app
 
 on:
@@ -127,29 +127,35 @@ jobs:
       - name: Copy word lists
         run: Copy-Item nobreak_words.txt, glossary_example.txt dist/CantoneseWhisper/
 
-      # v2 新增：喺打包好嘅 exe 入面真係行一次 (唔開視窗)，同 macOS 嗰邊一樣。
-      # 會載入所有套件、VAD，用 tiny 模型轉錄 3 秒靜音，順便確認介面開得到。
-      # 冇 SELF-TEST OK 呢行就當失敗，唔會將壞版上架。
-      # v2.0.1：舊版喺 exe 未寫低 self-test.txt 就死咗嗰陣，Get-Content 本身
-      # 會先拋錯，真正死因完全睇唔到。新版先檢查檔案存唔存在、即刻記錄 exit code，
-      # 就算檔案唔見咗都講得清楚係邊一步出事。HF_HUB_DISABLE_XET=1 係為咗
-      # 靜返個 hf_xet 警告 (打包版冇裝 hf_xet，用返普通 HTTP 下載，唔影響結果)。
+      # v2.0.2：run #5 證明 self-test 本身係 pass 嘅 (全部 STAGE OK +
+      # SELF-TEST OK)，死嘅係呢步本身。PowerShell 直接跑 --windowed GUI exe
+      # 係唔會等佢跑完就即刻行下一步：exit code 係空白、Test-Path 嗰陣個
+      # log 檔仲未寫好，於是就 throw 咗。macOS 嗰邊 bash 會等子程式跑完，
+      # 所以無事。新版用 Start-Process -Wait -PassThru 等個 exe 真係跑完，
+      # exit code 由 $proc.ExitCode 攞 (唔再靠 LASTEXITCODE)，stdout /
+      # stderr redirect 去檔案再印出嚟，之後嘅檢查同 v2.0.1 一樣。
       - name: Self-test the packaged exe
         shell: pwsh
         env:
           HF_HUB_DISABLE_XET: "1"
         run: |
           $out = "$env:RUNNER_TEMP\self-test.txt"
+          $stdoutLog = "$env:RUNNER_TEMP\self-test-stdout.txt"
+          $stderrLog = "$env:RUNNER_TEMP\self-test-stderr.txt"
           if (Test-Path $out) { Remove-Item $out }
-          dist\CantoneseWhisper\CantoneseWhisper.exe --self-test $out --quick
-          $code = $LASTEXITCODE
+          foreach ($f in @($stdoutLog, $stderrLog)) { if (Test-Path $f) { Remove-Item $f } }
+          $proc = Start-Process -FilePath "dist\CantoneseWhisper\CantoneseWhisper.exe" -ArgumentList "--self-test", $out, "--quick" -Wait -NoNewWindow -PassThru -RedirectStandardOutput $stdoutLog -RedirectStandardError $stderrLog
+          $code = $proc.ExitCode
           Write-Host "self-test exit code: $code"
+          if (Test-Path $stdoutLog) { Get-Content $stdoutLog }
+          if (Test-Path $stderrLog) { Get-Content $stderrLog }
           if (Test-Path $out) {
             Get-Content $out
           } else {
             Write-Host "self-test output file was NOT created: $out"
             Write-Host "The exe exited (code $code) before writing its log — check the stages above in the log for the last STAGE line."
           }
+          if ($null -eq $code) { throw "self-test exit code unknown — the exe process did not report an exit code" }
           if ($code -ne 0) { throw "self-test failed (exit $code)" }
           if (-not (Test-Path $out)) { throw "self-test output file missing: $out" }
           Select-String -Path $out -Pattern "SELF-TEST OK" -ErrorAction Stop | Out-Null
