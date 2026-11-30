@@ -1,4 +1,4 @@
-"""v2.0.2 self-test 測試：Windows run #5 嘅教訓 — self-test 本身 pass 咗，
+"""v2.0.3 self-test 測試：Windows run #9 嘅教訓 — self-test 本身 pass 咗，
 workflow 嗰步因為 PowerShell 唔等 --windowed exe 跑完就檢查，先至失敗。
 唔需要 GPU / 模型 / 真實轉錄。"""
 import io
@@ -141,8 +141,8 @@ class SelfTest(unittest.TestCase):
         return code, text, out
 
     def test_version_is_2_0_1_and_large_v3_kept(self):
-        self.assertEqual(g.VERSION, "2.0.2")
-        self.assertEqual(g.DEFAULTS["model"], "large-v3", "v2.0.2 保持 large-v3，唔用 turbo")
+        self.assertEqual(g.VERSION, "2.0.3")
+        self.assertEqual(g.DEFAULTS["model"], "large-v3", "v2.0.3 保持 large-v3，唔用 turbo")
 
     def test_gui_ok_passes(self):
         code, text, _ = self.run_self_test("ok")
@@ -247,6 +247,20 @@ class Workflow(unittest.TestCase):
         self.assertIn("self-test exit code unknown", text)
         self.assertNotIn("$LASTEXITCODE", text,
                          "Windows self-test 唔可以再靠 $LASTEXITCODE")
+
+    def test_workflow_verify_zip_uses_match_not_array_notmatch(self):
+        # v2.0.3：run #9 證明 zip 入面明明有 exe，但係 $listing 係 ~1,775 行
+        # 嘅陣列，PowerShell 對陣列用 -notmatch 會返返所有唔啱嘅行 (永遠
+        # truthy)，於是無論如何都會 throw。一定要用 -not ($listing -match …)。
+        path = os.path.join(ROOT, ".github", "workflows", "build-windows-exe.yml")
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        self.assertNotIn("$listing -notmatch", text,
+                         "對陣列用 -notmatch 永遠誤判，唔可以用")
+        self.assertNotIn("-notmatch", text,
+                         "workflow 入面唔應該再有 -notmatch")
+        self.assertIn('if (-not ($listing -match "CantoneseWhisper\\.exe"))',
+                      text)
 
 
 if __name__ == "__main__":
