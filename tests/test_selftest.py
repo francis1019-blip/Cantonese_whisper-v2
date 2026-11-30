@@ -141,7 +141,7 @@ class SelfTest(unittest.TestCase):
         return code, text, out
 
     def test_version_is_2_0_1_and_large_v3_kept(self):
-        self.assertEqual(g.VERSION, "2.0.4")
+        self.assertEqual(g.VERSION, "2.0.5")
         self.assertEqual(g.DEFAULTS["model"], "large-v3", "v2.0.4 保持 large-v3，唔用 turbo")
 
     def test_gui_ok_passes(self):

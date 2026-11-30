@@ -1,5 +1,42 @@
 # Changelog
 
+## v2.0.5 (2026-11-30) — 修模型快取誤判、mps 壞檔案拖慢成批
+
+預設模型保持 **large-v3** (用戶試過 large-v3-turbo，轉譯效果較差)。
+
+### 改咗乜
+
+1. **模型快取判斷改用完整資料夾名** (`is_model_cached`)
+   - 舊版用「資料夾名包含模型名」比對：機入面淨係有 large-v3-turbo，
+     都會話 large-v3「已快取，唔使重新下載」，跟住靜靜哋落 3.1 GB，
+     下載大小同磁碟空間警告都唔出；small 亦會錯認 distil-small.en。
+   - 新增 `model_repo_id()`：模型名 → Hugging Face repo (優先用
+     faster-whisper 自己嘅對照表)，快取資料夾名一定要同
+     `models--<owner>--<repo>` 完全一樣 (唔分大小寫) 先算。
+2. **mps 遇到壞檔案唔再令成批餘下檔案改用 CPU** (`work`)
+   - mps 任何錯誤都當 GPU 錯誤 (連壞檔案、格式唔支援都係)。舊版會將
+     `cfg` 改做 cpu、換走 mps 模型，之後全部檔案都用 CPU，慢好多倍。
+   - 新版：mps 出錯只係嗰個檔案用後備 CPU 模型 (`cpu_model`) 重試，
+     mps 模型保留，下一個檔案照用 mps。用時記錄會顯示嗰個檔案實際用
+     邊個裝置。
+   - CUDA 行為不變：CUDA 錯誤通常係驅動 / 函式庫問題，餘下檔案照舊
+     改用 CPU。
+   - `transcribe_one` 新增 `device` 參數 (預設跟 `model_key`)。
+3. **文件**
+   - README：熱詞上限改返正確嘅 223 個 token (100 係詞庫正字嘅上限)；
+     下載檔名改做 `v2.0.x`；test 數目更新做 194；講明冇 tkinter 嘅
+     環境會有 6 個 self-test test 出錯。
+   - Workflow 註解唔再寫死 test 數目同版本號。
+   - `save_settings` 嘅註解改返同實際行為一致。
+4. **Test**：新增 6 個 (快取誤判、snapshot 未完成、`model_repo_id`、
+   mps 壞檔案、mps CPU 重試成功後返回 mps、CUDA 行為不變)；
+   VERSION 檢查升做 2.0.5。
+
+### 未驗證到嘅嘢
+
+- 呢部 Linux VM 冇 Apple 晶片，mps 嘅改動只係用假模型測試過；
+  真 Mac 上面一個壞檔案 + 幾個正常檔案一齊轉，先係真正驗證。
+
 ## v2.0.4 (2026-11-30) — 加 concurrency，中間嘅 push 唔再當失敗
 
 v2.0.3 最終 run #13 (commit de8fe97) 已經全過：test、release、

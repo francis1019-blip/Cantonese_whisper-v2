@@ -1,5 +1,5 @@
 # 打包 Windows (.exe) 同 macOS Apple 晶片 (.app)，放上 GitHub Releases。
-# v2：加咗 CI (每次 push / PR 自動跑晒 168+ 個 test)，Windows 打包後
+# v2：加咗 CI (每次 push / PR 自動跑晒全部 test)，Windows 打包後
 # 亦會跑 --self-test (同 macOS 一樣)，唔會再出現壞咗嘅 Windows 版靜靜哋上架。
 #
 # 觸發：
@@ -8,7 +8,7 @@
 #   - 手動 (Actions → Build app → Run workflow)：可以揀只打包其中一個平台
 #
 # 版本號由 cantonese_whisper_gui.py 嘅 VERSION 決定：
-#   main = 正式版 (v2.0.4)；其他 branch = 測試版 (v2.0.4-test，標記為 Pre-release)
+#   main = 正式版 (例如 v2.0.5)；其他 branch = 測試版 (例如 v2.0.5-test，標記為 Pre-release)
 name: Build app
 
 on:
