@@ -1,5 +1,43 @@
 # Changelog
 
+## v2.0.3 (2026-11-30) — 修 Windows「Verify zip contains the exe」誤判
+
+GitHub Actions run #9 (v2.0.2，commit ca8c2ec)：test 過咗、macOS 過咗、
+release 過咗，Windows 嘅 self-test 都過埋 (exit code 0，`SELF-TEST OK`，
+全部 stage 都 OK)，證明 v2.0.2 嘅 `Start-Process -Wait` 修法係 work 嘅。
+但係 Windows job 死喺下一步「Verify zip contains the exe」。
+
+死因係嗰句檢查本身，唔係個 zip：個 zip 入面明明有
+`CantoneseWhisper.exe` (7z listing 見到，9,760,158 bytes)，但係
+`$listing` 係成 ~1,775 行嘅陣列，PowerShell 對陣列用 `-notmatch`
+會返返所有唔啱嘅行，結果永遠係 truthy，於是無論如何都會 throw
+「CantoneseWhisper.exe not found」。
+
+預設模型保持 **large-v3** (用戶試過 large-v3-turbo，轉譯效果較差)。
+
+### 改咗乜
+
+1. **「Verify zip contains the exe」嗰句檢查改做 `-match`**
+   - 舊：`if ($listing -notmatch "CantoneseWhisper\.exe") { throw … }`
+     (對陣列永遠誤判)
+   - 新：`if (-not ($listing -match "CantoneseWhisper\.exe")) { throw … }`
+     (`-match` 對陣列會返返啱嘅行，冇先係空，先至 throw)。
+   - 其餘 workflow 完全冇郁：self-test 嗰步、build、release、macOS
+     (bash `grep`，唔受呢個 PowerShell 陣列問題影響) 全部不變。
+   - 全個 workflow 搵過，冇第二個 `-notmatch` 用喺陣列上面。
+2. **Test**
+   - `tests/test_selftest.py` 新增 workflow 檢查：唔可以再有
+     `$listing -notmatch` 呢個寫法，一定要用
+     `-not ($listing -match "CantoneseWhisper\.exe")`；VERSION
+     檢查升做 2.0.3。
+
+### 未驗證到嘅嘢
+
+- 呢部 Linux VM 冇 Windows，跑唔到真正嘅 PowerShell 7z 檢查。
+  v2.0.3 嘅修法係針對 run #9 個 log 已經證實咗嘅死因 (exe 明明喺
+  zip 入面，檢查句嘢自己誤判)，下一個 GitHub Actions run 先係
+  真正嘅驗證。
+
 ## v2.0.2 (2026-11-30) — 修 Windows workflow 唔等 exe 跑完
 
 GitHub Actions run #5 (v2.0.1，commit 982df25)：test 過咗、macOS 過咗、
