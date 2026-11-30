@@ -8,7 +8,7 @@
 #   - 手動 (Actions → Build app → Run workflow)：可以揀只打包其中一個平台
 #
 # 版本號由 cantonese_whisper_gui.py 嘅 VERSION 決定：
-#   main = 正式版 (v2.0.3)；其他 branch = 測試版 (v2.0.3-test，標記為 Pre-release)
+#   main = 正式版 (v2.0.4)；其他 branch = 測試版 (v2.0.4-test，標記為 Pre-release)
 name: Build app
 
 on:
@@ -22,6 +22,14 @@ on:
         type: choice
         options: [all, windows, macos]
         default: all
+
+# v2.0.4：逐個檔案推上 main 嗰陣，每次 push 都會觸發一次完整 run，
+# 推到一半嗰陣 repo 未齊，嗰次 run 一定失敗，仲會 send 失敗通知。
+# 用 concurrency 令同一個 branch 得一個 run 跑緊，新 push 會取消
+# 緊跑緊嗰個舊 run (變成 cancelled，唔係 failure)，淨係跑最新嗰次。
+concurrency:
+  group: build-app-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: write        # 建立 release 同 tag
